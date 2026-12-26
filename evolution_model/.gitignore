@@ -1,0 +1,9 @@
+.venv/
+*.csv
+*.npz
+__pycache__/
+*.py[cod]
+*.nbc
+*.nbi
+*.png
+evolution_model/training_data_5D.csv

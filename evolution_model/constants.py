@@ -32,6 +32,7 @@ R_earth = 6.378e6        # m
 day = 24 * 60 * 60       # seconds
 Myr = 1e6 * 365 * day    # seconds
 
+
 # Flux and equilibrium temperature of an Earth-like orbit around the Sun.
 S_earth = L_sun / (4 * pi * AU * AU)
 T_eq_earth = (L_sun / (16 * stefan * pi * AU * AU)) ** 0.25
@@ -43,3 +44,28 @@ eta_0 = 0.1
 _BAR_TO_PA = 1.0e5
 P_TRANSIT = 20.0e-3 * _BAR_TO_PA   # 20 mbar: optical transit photosphere
 P_XUV = 1.0e-9 * _BAR_TO_PA        # 1 nbar: X-ray/ultraviolet photosphere
+
+
+
+#simulation standards
+t_start = 10.0                 # age at the start of the integration, Myr
+t_stop = 5000.0                # age at the end, Myr
+tkh = 100.00
+Stripping_Threshold = 1.5e-6     # envelope fraction at which the planet is considered stripped
+Floor = 1.49e-6                  # envelope fraction assigned after stripping
+dt_try = 0.001
+accuracy = 1e-5
+use_Lcore = True
+use_aiolos = False
+
+
+
+n_rollover = 4
+alph = 1.3
+t_sat_sol = 100
+
+# log10P, M_star, M_core, rho, log10X_int
+lower_bounds = [0.0, 0.5, 0.6, -1.0, -3]
+upper_bounds = [2.0, 2.0, 20.0, 1.0, -0.7]
+
+N_cheb = 10

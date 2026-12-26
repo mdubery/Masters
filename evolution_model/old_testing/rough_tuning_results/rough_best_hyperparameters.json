@@ -1,0 +1,43 @@
+{
+  "classifier": {
+    "trials_completed": 16,
+    "best_params": {
+      "hidden_layer_sizes": [
+        128,
+        128,
+        64
+      ],
+      "activation": "relu",
+      "alpha": 5.0386666533022326e-05,
+      "learning_rate_init": 0.0007853634307594952,
+      "batch_size": 128,
+      "n_iter_no_change": 30
+    },
+    "best_val_log_loss": 0.006903982369338785,
+    "test_accuracy": 0.9967098361593775,
+    "test_log_loss": 0.007416008251508141
+  },
+  "regressor": {
+    "trials_completed": 23,
+    "best_params": {
+      "hidden_layer_sizes": [
+        128,
+        128,
+        128
+      ],
+      "activation": "tanh",
+      "alpha": 2.112857824927199e-06,
+      "learning_rate_init": 0.0003089305090111574,
+      "batch_size": 64,
+      "early_stopping": true,
+      "n_iter_no_change": 35
+    },
+    "best_val_rmse_delta": 0.012107234207230113,
+    "test_r2": 0.9994434443234675,
+    "test_mae": 0.00044300970763950533,
+    "test_median_rel_err": 0.007346126543647161,
+    "test_p95_rel_err": 0.04082721010811456,
+    "test_p99_rel_err": 0.0907529438894241
+  },
+  "total_elapsed_min": 64.44
+}

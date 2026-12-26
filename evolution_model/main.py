@@ -9,19 +9,19 @@ The radius is the optical transit radius, in Earth radii.
 """
 
 import matplotlib.pyplot as plt
-
+import constants as const
 import mass_fraction_evolver
 
 
 # Change these to evolve a different planet.
-t_start = 10.0                 # age at the start of the integration, Myr
-t_stop = 5000.0                # age at the end, Myr
-initial_X = 0.03               # initial envelope mass fraction
-composition = 0.33             # core iron mass fraction (Fortney et al. 2007)
-M_core = 10.0                  # core mass, Earth masses
-period = 10.0                  # orbital period, days
-M_star = 1.0                   # stellar mass, solar masses
-initial_KH_timescale = 100.0  # early cooling time of the envelope, Myr
+t_start = const.t_start                # age at the start of the integration, Myr
+t_stop = const.t_stop                # age at the end, Myr
+initial_X = 0.012               # initial envelope mass fraction
+composition = 0.738             # core iron mass fraction (Fortney et al. 2007)
+M_core = 0.622                  # core mass, Earth masses
+period = 58.38                  # orbital period, days
+M_star = 0.524                 # stellar mass, solar masses
+initial_KH_timescale = const.tkh  # early cooling time of the envelope, Myr
 
 t_myr, envelope_fraction, radius_earth = mass_fraction_evolver.RK45_driver(
     t_start=t_start,
@@ -40,6 +40,12 @@ t_myr, envelope_fraction, radius_earth = mass_fraction_evolver.RK45_driver(
     use_aiolos=True,           # mass-loss rates from the Aiolos hydrodynamic grid
 )
 
+
+print(f"envelope_fraction", envelope_fraction)
+print(f"time [Myr]", t_myr)
+
+t_sat = 100 * (M_star**(-1.0))
+
 fig, axes = plt.subplots(2, 1, sharex=True, figsize=(6.0, 6.5))
 axes[0].plot(t_myr, radius_earth, color="0.15")
 axes[0].set_ylabel(r"Transit radius [$R_\oplus$]")
@@ -48,5 +54,7 @@ axes[1].set_ylabel("Envelope mass fraction")
 axes[1].set_xlabel("Time [Myr]")
 axes[1].set_xscale("log")
 axes[1].set_yscale("log")
+axes[0].axvline(t_sat * (M_star**(-1.0)), color="0.5", linestyle="--")
+axes[1].axvline(t_sat * (M_star**(-1.0)), color="0.5", linestyle="--")
 fig.tight_layout()
 plt.show()

@@ -1,0 +1,26 @@
+import matplotlib.pyplot as plt
+import numpy as np
+
+
+x = np.linspace(0.0, 1.0, 500)
+polynomials = [np.ones_like(x), 1.0 - x]
+
+for degree in range(1, 5):
+    next_polynomial = (
+        (2 * degree + 1 - x) * polynomials[degree]
+        - degree * polynomials[degree - 1]
+    ) / (degree + 1)
+    polynomials.append(next_polynomial)
+
+fig, ax = plt.subplots()
+for degree, values in enumerate(polynomials):
+    ax.plot(x, values, label=fr"$L_{degree}(x)$")
+
+ax.set_xlim(0.0, 1.0)
+ax.set_xlabel("$x$")
+ax.set_ylabel(r"$L_n(x)$")
+ax.set_title("Laguerre Polynomials on $[0, 1]$")
+ax.grid(True, alpha=0.3)
+ax.legend()
+fig.tight_layout()
+plt.show()

@@ -9,17 +9,18 @@ start_time = time()
 
 from pathlib import Path
 import mass_fraction_evolver
+import constants as const
 
 
 # Change these to evolve a different planet.
-t_start = 10.0                 # age at the start of the integration, Myr
-t_stop = 5000.0                # age at the end, Myr
+t_start = const.t_start
+t_stop = const.t_stop
 initial_X = 0.03               # initial envelope mass fraction
 composition = 0.33             # core iron mass fraction (Fortney et al. 2007)
 M_core = 10.0                  # core mass, Earth masses
 period = 10.0                  # orbital period, days
 M_star = 1.0                   # stellar mass, solar masses
-initial_KH_timescale = 100.0  # early cooling time of the envelope, Myr
+initial_KH_timescale = const.tkh
 
 
 import numpy as np

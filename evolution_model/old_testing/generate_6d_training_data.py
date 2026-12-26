@@ -1,25 +1,23 @@
 
-import matplotlib.pyplot as plt
-import numpy as np
 import csv
+from pathlib import Path
 from time import time
+
+import mass_fraction_evolver
+import numpy as np
+import constants as const
+
 start_time = time()
 
-
-
-from pathlib import Path
-import mass_fraction_evolver
-
-
 # Change these to evolve a different planet.
-t_start = 10.0                 # age at the start of the integration, Myr
-t_stop = 5000.0                # age at the end, Myr
-initial_X = 0.03               # initial envelope mass fraction
-composition = 0.33             # core iron mass fraction (Fortney et al. 2007)
-M_core = 10.0                  # core mass, Earth masses
-period = 10.0                  # orbital period, days
-M_star = 1.0                   # stellar mass, solar masses
-initial_KH_timescale = 100.0  # early cooling time of the envelope, Myr
+t_start = const.t_start
+t_stop = const.t_stop
+            # initial envelope mass fraction
+             # core iron mass fraction (Fortney et al. 2007)
+                # core mass, Earth masses
+                 # orbital period, days
+                 # stellar mass, solar masses
+initial_KH_timescale = const.tkh
 
 
 from scipy.stats import qmc
@@ -54,8 +52,9 @@ def Sobol_sample_parameters(n_samples: int, start_idx: int = 0) -> np.ndarray:
 
     return np.column_stack((periods, stellar_masses, metalicity, M_core, rho, logX_int))
 
-N = 8192
-sample = Sobol_sample_parameters(n_samples = N, start_idx = 0)
+N_p = 8192*4
+N = N_p * 4
+sample = Sobol_sample_parameters(n_samples = N, start_idx = N_p)
 
 def run(P, M_s, Z, M_c, rho, X_int):
     t_myr, envelope_fraction, radius_earth = mass_fraction_evolver.RK45_driver(
@@ -90,7 +89,8 @@ with output_file.open(mode="a", newline="") as f:
         try:
             t_myr, envelope_fraction, radius_earth = run(P, M_s, Z, M_c, rho, X_int)
             writer.writerow([P, M_s, Z, M_c, rho, X_int, envelope_fraction[-1], radius_earth[-1]])
-            f.flush()
+            if i % 1000 == 0:
+                f.flush()
         except Exception as e:
             print(f"Sample {i} failed: {e}")
         if i % max(1, N // 100) == 0 or i == N:

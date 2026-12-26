@@ -5,9 +5,6 @@ returns a fifth-order update and an error estimate from the difference
 between that update and an embedded fourth-order update.
 """
 
-import numpy as np
-
-
 def RKCashKarp_Step45(t, var_i, dydx_functions, dt, parameters, k1=None):
     """Take one Cash-Karp step.
 
@@ -173,6 +170,6 @@ def step_control(t, var_i, dt_try, dydx_functions, accuracy, parameters,
     if err_max < 2e-4:
         dt_next = 5.0 * dt
     else:
-        dt_next = 0.9 * (dt / err_max) ** 0.2
+        dt_next = 0.9 * dt / (err_max ** 0.2)
 
     return [t + dt, var_new, dt_next]

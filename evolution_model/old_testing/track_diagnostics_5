@@ -1,0 +1,40 @@
+import joblib
+import numpy as np
+import constants as const
+import mass_fraction_evolver
+from evaluate_two_stage_pipeline import JoblibStage1Emulator
+
+npz = np.load("evolution_model/NA_training_data_5D_logwarped.npz")
+params = npz["params"]
+is_str = npz["is_stripped"].ravel()
+t_strip_npz = npz["t_strip"].ravel()
+x_end_npz = npz["X_warped"][:, -1]
+r_init_npz = npz["Rtr_warped"][:, 0]
+r_end_npz = npz["Rtr_warped"][:, -1]
+
+stage1 = JoblibStage1Emulator(
+    joblib_path=__import__("pathlib").Path("evolution_model/FIVE_two_stage_emulator.joblib"),
+    t_start=const.t_start,
+    t_stop=const.t_stop,
+    x_strip_thresh=const.Stripping_Threshold,
+)
+
+# Pick 3 retained and 2 stripped planets from the NPZ
+picks = np.concatenate([np.flatnonzero(~is_str)[:3], np.flatnonzero(is_str)[:2]])
+pred = stage1.predict(params[picks], r_init=r_init_npz[picks])
+
+for k, idx in enumerate(picks):
+    P, M_s, M_c, rho, X_int = params[idx]
+    print(f"\nPlanet {idx} | P={P:.2f}d M*={M_s:.2f} Mc={M_c:.2f} rho={rho:+.2f} X0={X_int:.4f}")
+    print(f"  NPZ truth        | str={str(is_str[idx]):5s} | X_end={x_end_npz[idx]:.3e} | R_end={r_end_npz[idx]:.3f} | t_strip={t_strip_npz[idx]:.2f}")
+    print(f"  Stage1 joblib    | str={str(pred.is_stripped[k]):5s} | X_end={pred.X_end[k]:.3e} | R_end={pred.R_end[k]:.3f} | t_strip={pred.t_strip[k]:.2f}")
+
+    for aiolos in (False, True):
+        r_f, x_f, ts_f = mass_fraction_evolver.RK45_driver(
+            t_start=const.t_start, t_stop=const.t_stop, dt_try=0.001, accuracy=1e-8,
+            initial_X=X_int, composition=rho, M_core=M_c, period=P, M_star=M_s,
+            smet=0.0, initial_KH_timescale=const.tkh,
+            use_Lcore=const.use_Lcore, use_aiolos=aiolos,
+            return_history=False, return_t_strip=True,
+        )
+        print(f"  RK45 aiolos={str(aiolos):5s}| str={str(np.isfinite(ts_f)):5s} | X_end={x_f:.3e} | R_end={r_f:.3f} | t_strip={ts_f:.2f}")

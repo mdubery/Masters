@@ -7,16 +7,37 @@ envelope fraction are needed.
 """
 
 import numpy as np
+from constants import (
+    AU,
+    P_TRANSIT,
+    P_XUV,
+    Delta_ab,
+    Floor,
+    G,
+    L_sun,
+    M_earth,
+    M_sun,
+    Myr,
+    R_earth,
+    Stripping_Threshold,
+    T_eq_earth,
+    alpha,
+    beta,
+    eta_0,
+    gamma,
+    k_B,
+    kappa_0,
+    m_H,
+    mu,
+    n_rollover,
+    pi,
+    stefan,
+    t_stop,
+)
 from numba import njit
 
-from constants import (
-    pi, stefan, kappa_0, G, gamma, Delta_ab, mu, m_H, k_B,
-    alpha, beta, M_sun, L_sun, AU, T_eq_earth, M_earth, R_earth,
-    eta_0, Myr, P_TRANSIT, P_XUV,
-)
-
-ATMOSPHERE_FLOOR = 1e-4
-STRIPPED_ATMOSPHERE_THRESHOLD = 5e-4
+ATMOSPHERE_FLOOR = Floor
+STRIPPED_ATMOSPHERE_THRESHOLD = Stripping_Threshold
 
 # Exponents that appear repeatedly in the structure equations.
 _INV_GAMMA_M1 = 1.0 / (gamma - 1.0)
@@ -386,13 +407,11 @@ def _aiolos_mdot(
     M = 10.0 ** logM
     T = 10.0 ** logT
     R = 10.0 ** logR / _R_EARTH_CM
-    if R < 1.0e-6:
-        R = 1.0e-6
+    R = max(R, 1.0e-6)
     M_ref = 10.0 ** logMc
     T_ref = 10.0 ** logTc
     R_ref = 10.0 ** logRc / _R_EARTH_CM
-    if R_ref < 1.0e-6:
-        R_ref = 1.0e-6
+    R_ref = max(R_ref, 1.0e-6)
     Rs = _R_sonic_earth(M, T)
     Rs_ref = _R_sonic_earth(M_ref, T_ref)
     dlog_parker = (
@@ -402,8 +421,7 @@ def _aiolos_mdot(
     )
 
     Rtr = _R_trans_earth(M, T)
-    if Rtr < 1.0e-12:
-        Rtr = 1.0e-12
+    Rtr = max(Rtr, 1.0e-12)
     x = np.log10(R / Rtr)
     if x >= 0.0:
         w = 1.0
@@ -444,12 +462,11 @@ def _calculate_tX(
     if R_rcb == 0.0:
         return 0.0
 
-    # X-ray luminosity: saturated, then declining as t^-1.3.
+    # Smoothed rollover with a t^-1.3 late-time decline.
     L_sat = 10.0 ** (-3.50) * L_sun * (M_star ** 0.5)
-    if t_seconds < t_sat:
-        Lx = L_sat
-    else:
-        Lx = L_sat * (t_seconds / t_sat) ** (-1.3)
+    Lx = L_sat * (
+        1.0 + (t_seconds / t_sat) ** n_rollover
+    ) ** (-1.3 / n_rollover)
 
     if use_aiolos:
         M_env_dot = _aiolos_mdot(
@@ -644,7 +661,7 @@ def _step_control(
     if err_max < 2e-4:
         dt_next = 5.0 * dt
     else:
-        dt_next = 0.9 * (dt / err_max) ** 0.2
+        dt_next = 0.9 * dt / (err_max ** 0.2) # bug fixed was (dt/err_max ** 0.2) TELL JAMES
 
     return t + dt, var_new, dt_next, 0
 
@@ -656,11 +673,15 @@ def evolve_planet_numba(
     use_Lcore, use_aiolos,
     log_mass_ax, log_teq_ax, log_R_ax, log_Luv_ax, grid_vals,
 ):
-    """Final transit radius in Earth radii and final envelope fraction.
+    """Return final radius, envelope fraction, and stripping time.
 
-    Returns (0, 0) if the integration fails before the envelope is stripped.
+    The stripping-time sentinel is -1.0 for retained envelopes. Returns
+    (0, 0, -1) if the integration fails before the envelope is stripped.
     """
     R_core = calculate_R_core_numba(composition, M_core)
+    if initial_X <= STRIPPED_ATMOSPHERE_THRESHOLD:
+        return R_core, ATMOSPHERE_FLOOR, t_start
+
     a = (
         ((period * 24.0 * 60.0 * 60.0) ** 2 * G * M_star * M_sun / (4.0 * pi * pi)) ** (1.0 / 3.0)
     ) / AU
@@ -675,7 +696,7 @@ def evolve_planet_numba(
         T_eq, c_s_squared, KH0, M_core_kg, R_core_meters, initial_X, 0.0, use_Lcore,
     )
     if R_tr_m == 0.0:
-        return 0.0, 0.0
+        return 0.0, 0.0, -1.0
     R_tr = R_tr_m / R_earth
 
     X = initial_X
@@ -683,6 +704,8 @@ def evolve_planet_numba(
     dt = dt_try
 
     while t < t_stop:
+        t_prev = t
+        X_prev = X
         t_new, X_new, dt_next, status = _step_control(
             t, X, dt, accuracy,
             M_core, M_star, a, R_core, initial_KH_timescale, R_tr,
@@ -690,12 +713,11 @@ def evolve_planet_numba(
             log_mass_ax, log_teq_ax, log_R_ax, log_Luv_ax, grid_vals,
         )
         if status == 1:
-            # A nearly stripped envelope is reported as a bare core.
-            if X <= STRIPPED_ATMOSPHERE_THRESHOLD:
-                return R_core, ATMOSPHERE_FLOOR
-            return 0.0, 0.0
+            if X_prev <= STRIPPED_ATMOSPHERE_THRESHOLD:
+                return R_core, ATMOSPHERE_FLOOR, t_prev
+            return 0.0, 0.0, -1.0
         if status == 2:
-            return R_core, ATMOSPHERE_FLOOR
+            return R_core, ATMOSPHERE_FLOOR, t_prev
 
         if t_new >= t_stop:
             t_new = t_stop
@@ -706,9 +728,9 @@ def evolve_planet_numba(
                 log_mass_ax, log_teq_ax, log_R_ax, log_Luv_ax, grid_vals,
             )
             if dydx == 0.0:
-                if X <= STRIPPED_ATMOSPHERE_THRESHOLD:
-                    return R_core, ATMOSPHERE_FLOOR
-                return 0.0, 0.0
+                if X_prev <= STRIPPED_ATMOSPHERE_THRESHOLD:
+                    return R_core, ATMOSPHERE_FLOOR, t_prev
+                return 0.0, 0.0, -1.0
             k1 = dydx * (t_stop - t)
             X_new, _, st = _rkck_step(
                 t, X, t_stop - t, k1,
@@ -717,12 +739,38 @@ def evolve_planet_numba(
                 log_mass_ax, log_teq_ax, log_R_ax, log_Luv_ax, grid_vals,
             )
             if st != 0:
-                if X <= STRIPPED_ATMOSPHERE_THRESHOLD:
-                    return R_core, ATMOSPHERE_FLOOR
-                return 0.0, 0.0
-
+                if X_prev <= STRIPPED_ATMOSPHERE_THRESHOLD:
+                    return R_core, ATMOSPHERE_FLOOR, t_prev
+                return 0.0, 0.0, -1.0
+        #RK interpolation for root at stripping
         if X_new <= STRIPPED_ATMOSPHERE_THRESHOLD:
-            return R_core, ATMOSPHERE_FLOOR
+            t_strip = t_prev
+            if t_new > t_prev and X_prev > STRIPPED_ATMOSPHERE_THRESHOLD:
+                dydx_strip = _dXdt(
+                    t_prev, X_prev, M_core, M_star, a, R_core,
+                    initial_KH_timescale, R_tr, use_Lcore, use_aiolos,
+                    log_mass_ax, log_teq_ax, log_R_ax, log_Luv_ax, grid_vals,
+                )
+                if dydx_strip < 0.0:
+                    lo = 0.0
+                    hi = t_new - t_prev
+                    for _ in range(20):
+                        mid = 0.5 * (lo + hi)
+                        X_mid, _, st_mid = _rkck_step(
+                            t_prev, X_prev, mid, dydx_strip * mid,
+                            M_core, M_star, a, R_core, initial_KH_timescale, R_tr,
+                            use_Lcore, use_aiolos,
+                            log_mass_ax, log_teq_ax, log_R_ax, log_Luv_ax, grid_vals,
+                        )
+                        if st_mid == 0 and X_mid > STRIPPED_ATMOSPHERE_THRESHOLD:
+                            lo = mid
+                        else:
+                            hi = mid
+                    t_strip = t_prev + 0.5 * (lo + hi)
+                else:
+                    w = (X_prev - STRIPPED_ATMOSPHERE_THRESHOLD) / (X_prev - X_new)
+                    t_strip = t_prev + w * (t_new - t_prev)
+            return R_core, ATMOSPHERE_FLOOR, t_strip
 
         # Transit radius at the new envelope mass, used as the next radius guess.
         if t_new < initial_KH_timescale:
@@ -737,15 +785,15 @@ def evolve_planet_numba(
         )
         if R_tr_m == 0.0:
             if X_new <= STRIPPED_ATMOSPHERE_THRESHOLD:
-                return R_core, ATMOSPHERE_FLOOR
-            return 0.0, 0.0
+                return R_core, ATMOSPHERE_FLOOR, t_prev
+            return 0.0, 0.0, -1.0
         R_tr = R_tr_m / R_earth
 
         t = t_new
         dt = dt_next
         X = X_new
 
-    return R_tr, X
+    return R_tr, X, -1.0
 
 
 def _empty_aiolos_arrays():
@@ -764,7 +812,7 @@ def evolve_planet_fast(
     composition, M_core, period, M_star, initial_KH_timescale,
     use_Lcore=True, use_aiolos=False, aiolos_grid=None,
 ):
-    """Evolve one planet and return (transit radius in Earth radii, final X).
+    """Return (transit radius, final X, t_strip or NaN if unstripped).
 
     Pass an AiolosMassLossGrid as aiolos_grid to avoid rebuilding the
     tables. With use_aiolos left false, the energy-limited rate is used.
@@ -781,10 +829,13 @@ def evolve_planet_fast(
     else:
         log_mass_ax, log_teq_ax, log_R_ax, log_Luv_ax, grid_vals = _empty_aiolos_arrays()
 
-    return evolve_planet_numba(
+    radius, final_x, t_strip = evolve_planet_numba(
         float(t_start), float(t_stop), float(dt_try), float(accuracy),
         float(initial_X), float(composition), float(M_core), float(period),
         float(M_star), float(initial_KH_timescale),
         bool(use_Lcore), bool(use_aiolos),
         log_mass_ax, log_teq_ax, log_R_ax, log_Luv_ax, grid_vals,
     )
+    if t_strip < 0.0:
+        t_strip = np.nan  # AI bug fix
+    return radius, final_x, t_strip

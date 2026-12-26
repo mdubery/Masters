@@ -11,17 +11,16 @@ hydrodynamic grid. The planet's transit radius is recomputed from the
 envelope structure at each step.
 """
 
+import aiolos_mass_loss
 import numpy as np
-from numpy import log10
-
-from constants import *
 import planet_structure
 import RKF45
-import aiolos_mass_loss
+from constants import *
+from numpy import log10
 
 # Below this envelope fraction the planet is treated as a bare core.
-ATMOSPHERE_FLOOR = 1e-4
-STRIPPED_ATMOSPHERE_THRESHOLD = 5e-4
+ATMOSPHERE_FLOOR = Floor
+STRIPPED_ATMOSPHERE_THRESHOLD = Stripping_Threshold
 
 
 def R_imf(imf, M_core):
@@ -89,6 +88,9 @@ def calculate_tX(t, X, M_core, M_star, smet, a, R_core,
     M_env_kg = X * M_core_kg
     # Stars below about a solar mass stay X-ray saturated for longer.
     t_sat = 100 * Myr * (M_star**(-1.0))
+    if return_LxLbol and not Lbol_interp:
+        raise ValueError("return_LxLbol requires a stellar-luminosity interpolator")
+
     R_rcb, Rho_rcb, T_eq, P_rcb, R_transit, R_xuv = planet_structure.calculate_R_transit(t, M_star, smet, a, M_core, R_core, X, initial_KH_timescale, R_guess, Lbol_interp, use_Lcore, return_extra=True)
 
     if R_rcb == 0.0:
@@ -100,10 +102,9 @@ def calculate_tX(t, X, M_core, M_star, smet, a, R_core,
     if Lbol_interp:
 
         LxLbol_sat = 10**(-3.50) * (M_star**(-0.5))
-        if t_seconds < t_sat:
-            LxLbol = LxLbol_sat
-        else:
-            LxLbol = LxLbol_sat * (t_seconds/t_sat)**(-1.3)
+        LxLbol = LxLbol_sat * (
+            1 + (t_seconds / t_sat)**n_rollover
+        )**(-1.3 / n_rollover)
 
         if t > 5000:
             Lbol = 10**Lbol_interp([M_star, smet, np.log10(5000 * 1e6)])[0]
@@ -112,12 +113,12 @@ def calculate_tX(t, X, M_core, M_star, smet, a, R_core,
         Lx = L_sun * LxLbol * Lbol
 
     else:
-        # Saturated X-ray luminosity, then a t^-1.3 decline after t_sat.
+
+        # use a smooth rollover
+        # $$f(t) = \left[ 1 + \left(\frac{t}{t_{\text{sat}}}\right)^n \right]^{-\alpha / n}$$
         L_sat = 10**(-3.50) * L_sun * (M_star**(0.5))
-        if t_seconds < t_sat:
-            Lx = L_sat
-        else:
-            Lx = L_sat * (t_seconds/t_sat)**(-1.3)
+        Lx = L_sat * (1 + (t_seconds/t_sat)**n_rollover)**(-1.3 / n_rollover)
+
     
     if return_LxLbol:
         return Lx/(Lbol)
@@ -195,10 +196,45 @@ def dXdt_ODE(t, X, parameters):
     return dXdt
 
 
+def _interpolate_stripping_time(t_prev, X_prev, t_new, X_new, parameters):
+    """Interpolate the threshold crossing with Cash-Karp substeps."""
+    dt = t_new - t_prev
+    if dt <= 0.0:
+        return t_prev
+
+    dydx = dXdt_ODE(t_prev, X_prev, parameters)
+    if dydx < 0.0:
+        lo = 0.0
+        hi = dt
+        for _ in range(20):
+            dt_sub = 0.5 * (lo + hi)
+            X_sub, _ = RKF45.RKCashKarp_Step45(
+                t_prev,
+                X_prev,
+                dXdt_ODE,
+                dt_sub,
+                parameters,
+                k1=dydx * dt_sub,
+            )
+            if (
+                X_sub is not None
+                and not isinstance(X_sub, str)
+                and X_sub > STRIPPED_ATMOSPHERE_THRESHOLD
+            ):
+                lo = dt_sub
+            else:
+                hi = dt_sub
+        return t_prev + 0.5 * (lo + hi)
+
+    w = (STRIPPED_ATMOSPHERE_THRESHOLD - X_prev) / (X_new - X_prev)
+    return t_prev + w * dt
+
+
 def RK45_driver(t_start, t_stop, dt_try, accuracy, initial_X, composition,
                 M_core, period, M_star, smet, initial_KH_timescale,
                 return_history=False, MIST_interp=False,
-                use_Lcore=True, use_aiolos=False, aiolos_grid=None):
+                use_Lcore=True, use_aiolos=False, aiolos_grid=None,
+                return_t_strip=False):
     """Integrate one planet from t_start to t_stop.
 
     Times are in megayears. initial_X is the envelope mass fraction.
@@ -215,8 +251,11 @@ def RK45_driver(t_start, t_stop, dt_try, accuracy, initial_X, composition,
     from the Aiolos grid instead of the energy-limited formula.
 
     Without return_history the result is (final transit radius in Earth
-    radii, final X). A failed integration returns (0, 0). An envelope that
-    drops below the stripping threshold returns the bare-core radius and
+    radii, final X). Set return_t_strip=True on the compiled fast path to
+    append the stripping time (NaN for an unstripped planet). A failed
+    integration returns (0, 0), or (0, 0, NaN) when return_t_strip=True;
+    with return_history it returns three empty lists. An envelope that drops
+    below the stripping threshold returns the bare-core radius and
     X = ATMOSPHERE_FLOOR. With return_history the result is three lists:
     time, X, and transit radius.
     """
@@ -225,7 +264,7 @@ def RK45_driver(t_start, t_stop, dt_try, accuracy, initial_X, composition,
     # accept stellar-evolution tracks.
     if (not return_history) and (not MIST_interp):
         import fast_evolver
-        return fast_evolver.evolve_planet_fast(
+        result = fast_evolver.evolve_planet_fast(
             t_start=t_start,
             t_stop=t_stop,
             dt_try=dt_try,
@@ -240,6 +279,12 @@ def RK45_driver(t_start, t_stop, dt_try, accuracy, initial_X, composition,
             use_aiolos=use_aiolos,
             aiolos_grid=aiolos_grid,
         )
+        return result if return_t_strip else result[:2]
+
+    if return_t_strip:
+        raise ValueError(
+            "return_t_strip=True is only supported by the compiled fast path"
+        )
 
     if return_history:
         t_array = []
@@ -247,6 +292,17 @@ def RK45_driver(t_start, t_stop, dt_try, accuracy, initial_X, composition,
         Rtr_array = []
 
     R_core = calculate_R_core(composition, M_core)
+    if initial_X <= STRIPPED_ATMOSPHERE_THRESHOLD:
+        if return_history:
+            if t_start >= t_stop:
+                return [t_start], [ATMOSPHERE_FLOOR], [R_core]
+            return (
+                [t_start, t_stop],
+                [ATMOSPHERE_FLOOR, ATMOSPHERE_FLOOR],
+                [R_core, R_core],
+            )
+        return R_core, ATMOSPHERE_FLOOR
+
     # Kepler's law: orbital period to separation in AU.
     a = (((period * 24 * 60 * 60)**2 * G * M_star * M_sun / (4 * pi * pi))**(1/3)) / AU
     R_tr_init = planet_structure.calculate_R_transit(t_start, M_star, smet, a, M_core, R_core, initial_X, initial_KH_timescale, 0.0, MIST_interp, use_Lcore) / R_earth
@@ -276,33 +332,39 @@ def RK45_driver(t_start, t_stop, dt_try, accuracy, initial_X, composition,
             return t_array, X_array, Rtr_array
         return R_core, ATMOSPHERE_FLOOR
 
+    def _return_failed():
+        if return_history:
+            return [], [], []
+        return 0.0, 0.0
+
     while t < t_stop:
+        parameters = [
+            M_core,
+            M_star,
+            smet,
+            a,
+            R_core,
+            initial_KH_timescale,
+            R_tr,
+            MIST_interp,
+            use_Lcore,
+            use_aiolos,
+            aiolos_grid,
+        ]
         [t_new, X_new, dt_next] = RKF45.step_control(
             t,
             X,
             dt,
             dXdt_ODE,
             accuracy,
-            parameters=[
-                M_core,
-                M_star,
-                smet,
-                a,
-                R_core,
-                initial_KH_timescale,
-                R_tr,
-                MIST_interp,
-                use_Lcore,
-                use_aiolos,
-                aiolos_grid,
-            ],
+            parameters=parameters,
             terminal_min_value=ATMOSPHERE_FLOOR,
         )
 
         if [t_new, X_new, dt_next] == [0.0, 0.0, 0.0]:
             if X <= STRIPPED_ATMOSPHERE_THRESHOLD:
                 return _return_stripped(t)
-            return 0.0, 0.0
+            return _return_failed()
 
         if t_new >= t_stop:
             t_new = t_stop
@@ -311,24 +373,19 @@ def RK45_driver(t_start, t_stop, dt_try, accuracy, initial_X, composition,
                 X,
                 dXdt_ODE,
                 t_stop-t,
-                [
-                    M_core,
-                    M_star,
-                    smet,
-                    a,
-                    R_core,
-                    initial_KH_timescale,
-                    R_tr,
-                    MIST_interp,
-                    use_Lcore,
-                    use_aiolos,
-                    aiolos_grid,
-                ],
+                parameters,
             )
 
-        # A very thin envelope is not given to the structure solver.
-        if X_new is None or X_new <= STRIPPED_ATMOSPHERE_THRESHOLD:
-            return _return_stripped(t_new)
+        if X_new is None or isinstance(X_new, str):
+            if X <= STRIPPED_ATMOSPHERE_THRESHOLD:
+                return _return_stripped(t)
+            return _return_failed()
+
+        if X_new <= STRIPPED_ATMOSPHERE_THRESHOLD:
+            t_stripped = _interpolate_stripping_time(
+                t, X, t_new, X_new, parameters
+            )
+            return _return_stripped(t_stripped)
 
         # Transit radius at the new envelope mass, used as the next radius guess.
         _rcb_result = planet_structure.calculate_R_transit(
@@ -336,9 +393,7 @@ def RK45_driver(t_start, t_stop, dt_try, accuracy, initial_X, composition,
             initial_KH_timescale, 0.0, MIST_interp, use_Lcore, return_extra=True
         )
         if _rcb_result[0] == 0.0:
-            if X_new <= STRIPPED_ATMOSPHERE_THRESHOLD:
-                return _return_stripped(t_new)
-            return 0.0, 0.0
+            return _return_failed()
 
         R_rcb, Rho_rcb, T_eq, P_rcb, R_tr_new, R_xuv_new = _rcb_result
         R_tr_new = R_tr_new / R_earth
