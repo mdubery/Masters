@@ -6,8 +6,10 @@ hydrogen envelope under stellar irradiation. It provides:
 - a one-planet envelope-evolution integrator;
 - a compiled, lower-memory fast integrator for large parameter sweeps;
 - interpolation of an Aiolos mass-loss grid;
-- Sobol sampling tools for generating training data;
-- scikit-learn two-stage neural-network models that emulate the physics results.
+- filtered Sobol sampling tools for generating endpoint and time-warped training data;
+- a Stage 1 TensorFlow/Keras 3-seed endpoint emulator (`FIVE_two_stage_emulator.joblib`);
+- Stage 2 PyTorch Kumaraswamy curriculum curve emulators (`kuma_curr_*.pt`) for normalized evolution tracks;
+- a single-file pure-PyTorch bundled emulator (`NA_unified_emulator.pt` via `unified_emulator.py`) with zero TensorFlow or joblib dependency at inference time.
 
 The primary implementation is in [`evolution_model/`](evolution_model/).
 
@@ -121,15 +123,19 @@ The loop couples the processes: a changing `X` changes the envelope
 structure and transit radius, which changes the mass-loss rate and therefore
 the subsequent evolution of `X`.
 
-An envelope at or below `Stripping_Threshold = 5e-6` is considered stripped.
-Stripped planets are assigned `Floor = 4.9e-6` and the bare-core radius. For
+An envelope at or below `Stripping_Threshold = 1.5e-6` is considered stripped.
+Stripped planets are assigned `Floor = 1.49e-6` and the bare-core radius. For
 history output, the driver estimates the time of threshold crossing and
 records the stripped state for the remainder of the run. The default
-integration interval is `10` to `5000` Myr.
+integration interval in `constants.py` is `10` to `5000` Myr, with
+`use_Lcore = True` and `use_aiolos = False` (energy-limited escape; note that
+`main.py` explicitly overrides `use_aiolos=True` for its example plot).
 
-The emulator uses a separate `1e-3` retained-classification cutoff and a
-`5.01e-4` regressor training cutoff. These are machine-learning data-selection
-settings, not the physical stripping threshold.
+The Stage 1 emulator defines stripped vs. retained directly from the stripping
+event (`isfinite(t_strip) & (t_strip > t_start)` and `X_final > 1.5e-6`), using
+`Stripping_Threshold` as the envelope floor and an optional late-stripper
+buffer (`BUFFER_T_STRIP_MIN = 4500.0` Myr) when training the retained
+regressor.
 
 These are model assumptions and prescriptions, not a full hydrodynamic
 simulation of the atmosphere. Results depend on the selected escape-rate
@@ -278,8 +284,8 @@ requested `accuracy` is a relative tolerance with a small absolute floor.
 
 The driver treats two states specially:
 
-- An initial `X` at or below `5e-6` immediately returns the bare-core radius
-  and `X = 4.9e-6`.
+- An initial `X` at or below `1.5e-6` immediately returns the bare-core radius
+  and `X = 1.49e-6`.
 - A step crossing the stripping threshold is refined by
   `_interpolate_stripping_time`. The final history includes the estimated
   crossing time, followed by the bare-core state if the integration continues.
@@ -293,110 +299,136 @@ The compiled path returns `(0.0, 0.0, -1.0)` for a failed integration.
 
 | Module | Responsibility |
 | --- | --- |
-| [`constants.py`](evolution_model/constants.py) | Physical constants, units, default ages, and stripping thresholds |
+| [`constants.py`](evolution_model/constants.py) | Physical constants, units, default ages, Sobol bounds, and stripping thresholds |
 | [`planet_structure.py`](evolution_model/planet_structure.py) | Equilibrium temperature and envelope structural calculations |
 | [`mass_fraction_evolver.py`](evolution_model/mass_fraction_evolver.py) | Core public evolution API and adaptive integration |
 | [`RKF45.py`](evolution_model/RKF45.py) | Cash-Karp RK45 step and adaptive step control |
 | [`fast_evolver.py`](evolution_model/fast_evolver.py) | Numba-compiled fast integration path for parameter sweeps |
 | [`aiolos_mass_loss.py`](evolution_model/aiolos_mass_loss.py) | Loads and interpolates the Aiolos mass-loss tables |
+| [`fluence_utils.py`](evolution_model/fluence_utils.py) | Smooth-rollover XUV fluence integral and invertible `t_strip <-> f_strip` mapping |
+| [`filtering.py`](evolution_model/filtering.py) | Physical filtering (Bondi/`lambda`, Roche, `T_eq < 2500 K`) for 5D Sobol sampling |
 | [`Owen_and_Wu.py`](evolution_model/Owen_and_Wu.py) | Compares Owen-and-Wu model tracks with the trained emulator |
-| [`fiveD_training_data.py`](evolution_model/fiveD_training_data.py) | Generates the five-dimensional physics training table |
-| [`training_data_TIME.py`](evolution_model/training_data_TIME.py) | Alternative/time-oriented Sobol training-data generator |
-| [`five_d_MLRP.py`](evolution_model/five_d_MLRP.py) | Trains and validates the two-stage emulator |
-| [`HP_search.py`](evolution_model/HP_search.py) | Time-bounded hyperparameter search |
+| [`fiveD_training_data.py`](evolution_model/fiveD_training_data.py) | Generates the five-dimensional endpoint training table (`NA_training_data_5D.csv`) |
+| [`training_data_TIME.py`](evolution_model/training_data_TIME.py) | Generates time-warped full evolution tracks (`NA_training_data_5D_logwarped.npz`) |
+| [`track_rescaling.py`](evolution_model/track_rescaling.py) | Warps tracks onto normalized `(tau, chi_X, chi_R)` coordinates |
+| [`tf_models.py`](evolution_model/tf_models.py) | Sklearn-compatible TensorFlow/Keras MLP wrappers for Stage 1 training |
+| [`five_d_MLRP.py`](evolution_model/five_d_MLRP.py) | Trains and validates the Stage 1 3-seed endpoint emulator (`FIVE_two_stage_emulator.joblib`) |
+| [`kuma_3_training.py`](evolution_model/kuma_3_training.py) | Offline 3-component Kumaraswamy mixture fitter with exact analytic Jacobian |
+| [`train_kuma_curiculum.py`](evolution_model/train_kuma_curiculum.py) | Curriculum-trains the Stage 2 PyTorch Kumaraswamy curve models (`kuma_curr_*.pt`) |
+| [`unified_emulator.py`](evolution_model/unified_emulator.py) | Packs Stage 1 + Stage 2 into `NA_unified_emulator.pt` and provides `PhotoevapEmulator` |
+| [`evaluate_two_stage_pipeline.py`](evolution_model/evaluate_two_stage_pipeline.py) | End-to-end evaluation, diagnostics, and speed benchmark for Stage 1 + Stage 2 |
+| [`visualisation.py`](evolution_model/visualisation.py) | Interactive viewer comparing RK45 tracks, 3K Kumaraswamy fits, and `kuma_curr_*.pt` predictions |
+| [`test_combined.py`](evolution_model/test_combined.py) | Quick inspector for `NA_unified_emulator.pt` keys, metadata, and tensor shapes |
+| [`old_testing/HP_search.py`](evolution_model/old_testing/HP_search.py) | Archived time-bounded hyperparameter search |
 | [`five_d_MLRP_convergence.py`](evolution_model/five_d_MLRP_convergence.py) | Training-data convergence benchmark |
 
 ## Generating emulator training data
 
-The 5D Sobol parameter space is:
+The 5D Sobol parameter space (configured in [`constants.py`](evolution_model/constants.py)) is:
 
-- orbital period: `1` to `100` days, logarithmic;
+- orbital period: `1` to `100` days (`log10_P` in `[0.0, 2.0]`);
 - stellar mass: `0.5` to `2.0` solar masses;
 - core mass: `0.6` to `20` Earth masses;
 - composition parameter `rho`: `-1` to `1`;
-- initial envelope fraction: `10^-3.5` to `1`.
+- initial envelope fraction: `10^-3` to `10^-0.7` (`~0.001` to `0.1995`, logarithmic).
 
-Generate data in parallel:
+[`filtering.py`](evolution_model/filtering.py) filters out unphysical Sobol draws
+before integration (`lambda > 1.0`, `roche < 1.0`, and `T_eq < 2500 K`).
+
+Generate endpoint data in parallel:
 
 ```bash
 cd evolution_model
 python fiveD_training_data.py
 ```
 
-The default run performs `2^20` Sobol samples and writes
-[`training_data_5D.csv`](evolution_model/training_data_5D.csv). It uses process
-workers and appends completed rows incrementally. Worker failures and
-time-outs are reported; the CSV header identifies the saved columns.
+The default run draws `2^20` Sobol samples (filtered via
+`filtering.generate_filtered_sobol_samples`), runs with `use_Lcore=True`,
+`use_aiolos=False`, adaptive relative accuracy `1e-5`, and initial cooling
+timescale `100` Myr, and writes
+[`NA_training_data_5D.csv`](evolution_model/NA_training_data_5D.csv) including
+the `t_strip (Myr)` column. Worker failures and time-outs are reported; rows
+are appended incrementally.
 
-The generator uses:
+To generate full time-warped evolution tracks for Stage 2 curve training on a
+uniform 128-point normalized log-time grid `tau` in `[0, 1]`, run:
 
-- `use_Lcore=True`;
-- `use_aiolos=True`;
-- adaptive relative accuracy `1e-5`;
-- initial cooling timescale `100` Myr.
+```bash
+cd evolution_model
+python training_data_TIME.py
+```
 
-Adjust these constants in `fiveD_training_data.py` only when intentionally
-changing the generated model regime.
+This produces `NA_training_data_5D_logwarped.npz` (containing `tau`, `params`,
+`is_stripped`, `t_strip`, `t_warped`, `X_warped`, and `Rtr_warped`).
 
-## Training the emulator
+Adjust the `use_Lcore` / `use_aiolos` flags in these generators only when
+intentionally changing the target physical regime.
 
-Train from a generated or existing `training_data_5D.csv`:
+## Two-stage emulator architecture
+
+The full emulator splits prediction into two stages:
+
+```text
+5 physical inputs (P, M_star, M_core, rho, X_int)
+        |
+        +---> Stage 1 (endpoints at t_stop = 5 Gyr; 10 engineered features)
+        |         |
+        |         v
+        |     Classifier: retained vs. stripped (3-seed ensemble)
+        |         |
+        |         +-- retained --> X_end (via delta_log10_X), R_end
+        |         +-- stripped --> f_strip -> t_strip (Myr), X_end = 1.5e-6, R_end = R_core
+        |
+        +---> Stage 2 (normalized time shapes on warped tau in [0, 1]; 7 features)
+                  |
+                  v
+              Branch-specific GrowingKumaraswamyModel networks
+                  |-- retained: (X, R_log) using log10_X_ratio
+                  +-- stripped: (X, R_log + snap head) using log10_t_strip
+                  |
+                  v
+              Unrescale with (X_init, X_end, R_init, R_end) -> X(t), R(t)
+```
+
+For inference in scripts, population synthesis, or MCMC, use the single bundled
+pure-PyTorch file [`NA_unified_emulator.pt`](evolution_model/NA_unified_emulator.pt)
+via [`unified_emulator.py`](evolution_model/unified_emulator.py) (documented
+below).
+
+### Stage 1: Endpoint emulator (`five_d_MLRP.py`)
+
+Train Stage 1 from `NA_training_data_5D.csv`:
 
 ```bash
 cd evolution_model
 python five_d_MLRP.py
 ```
 
-The emulator is a two-stage model with a specialist branch for stripped
-planets:
-
-```text
-5 physical inputs
-        |
-        v
-10 engineered features
-        |
-        v
-Stage 1: retained/stripped classifier
-        |
-        +-- retained --> Stage 2: final X and radius regressor
-        |
-        +-- stripped --> stripping-time/radius regressor
-```
-
-The model architecture is implemented by
-[`five_d_MLRP.py`](evolution_model/five_d_MLRP.py):
+[`five_d_MLRP.py`](evolution_model/five_d_MLRP.py) trains a 3-seed
+(`ENSEMBLE_SEEDS = (42, 43, 44)`) TensorFlow/Keras ensemble via
+[`tf_models.py`](evolution_model/tf_models.py) using SiLU activations and
+`batch_size=2048`:
 
 1. **Feature construction:** the five sampled inputs are expanded to ten
-   features. Period, initial envelope fraction, and core-mass terms are
-   logarithmically transformed; core radius, escape speed, equilibrium
-   temperature, XUV flux, and a dimensionless photoevaporation parameter
-   `Psi` are also calculated.
+   features. `log_F_XUV` and `log_Psi` use the exact smooth-rollover XUV
+   fluence integral from [`fluence_utils.py`](evolution_model/fluence_utils.py).
 2. **Standardization:** a separate `StandardScaler` is fitted for each
-   model stage, so all neural-network inputs have zero mean and unit
-   variance.
-3. **Stage 1 classifier:** an `MLPClassifier` with hidden layers `(64, 32)`
-   predicts the probability that the planet retains an envelope. The
-   retained class is defined by a final envelope fraction greater than
-   `1e-3`; probability `>= 0.5` selects the retained branch.
-4. **Stage 2 retained regressor:** an `MLPRegressor` with hidden layers
-   `(100, 100, 50, 15)` predicts:
-   - `log10(final X / initial X)`, constrained to non-positive values at
-     prediction time; and
-   - `log10(final transit radius in Earth radii)`.
-5. **Stripped-planet regressor:** a second `(100, 100, 50, 15)`
-   `MLPRegressor` is trained only on simulations with a finite, positive
-   stripping time. It predicts:
-   - `log10(stripping time in Myr)`; and
-   - `log10(final transit radius in Earth radii)`.
+   Stage 1 model so all neural-network inputs have zero mean and unit variance.
+3. **Classifier:** hidden layers `(64, 32)`, `learning_rate=2e-3`, early
+   stopping on a 10% validation fraction (`n_iter_no_change=50`). The retained
+   class is defined directly by `(~is_stripped) & (Y_frac > 1.5e-6)`.
+4. **Retained regressor:** hidden layers `(128, 128, 128)` with two output
+   heads predicting `delta_log10_X` (constrained non-positive via
+   `neg_softplus`) and `log10_final_radius_R_earth` (linear). Training includes
+   a late-stripper buffer (`BUFFER_T_STRIP_MIN = 4500.0` Myr).
+5. **Stripped regressor:** hidden layers `(128, 128, 128)` trained on actual
+   stripping events (`isfinite(t_strip) & (t_strip > t_start)`), predicting the
+   dimensionless XUV fluence fraction `f_strip` in `[0, 1]` (via `sigmoid`
+   output) and `log10_final_radius_R_earth`. At inference time, `f_strip` is
+   inverted to `t_strip` [Myr] via `fluence_utils.fluence_to_t_strip`, and the
+   stripped final radius uses the exact analytic bare-core radius.
 
-All networks use ReLU activations and the Adam optimizer. The retained and
-stripped regressors use multi-output training, while the classifier produces
-two-class probabilities. The current training script uses one seed
-(`ENSEMBLE_SEEDS = (42,)`), but the bundle stores each model in an ensemble
-list so additional seeds can be averaged without changing the file format.
-
-The ten model inputs are:
+The ten Stage 1 input features are:
 
 | Feature | Definition |
 | --- | --- |
@@ -408,32 +440,229 @@ The ten model inputs are:
 | `Core_Radius` | Fortney core radius in Earth radii |
 | `log_v_esc` | Logarithm of escape speed in Earth-unit scaling |
 | `log_T_eq` | Logarithm of equilibrium temperature |
-| `log_F_XUV` | Logarithm of integrated XUV flux |
+| `log_F_XUV` | Logarithm of integrated XUV fluence flux (`xuv_fluence_integral`) |
 | `log_Psi` | Logarithm of the dimensionless photoevaporation parameter |
 
 The data split is reproducible: 80% training and 20% test with
-`random_state=42`, stratified by whether the planet retains an envelope.
-The classifier uses early stopping on a 10% validation fraction. Regressors
-train for up to 3000 iterations with a tolerance of `1e-6` and L2 regularization
-`alpha=1e-5`.
+`random_state=42`, stratified by `retained_mask`. The bundle is saved to
+[`FIVE_two_stage_emulator.joblib`](evolution_model/FIVE_two_stage_emulator.joblib)
+and tail-error diagnostics are written to `stage2_diagnostics.png`.
 
-The bundle is saved to
-[`FIVE_two_stage_emulator.joblib`](evolution_model/FIVE_two_stage_emulator.joblib).
+### Stage 2: Kumaraswamy curve emulators (`train_kuma_curiculum.py`)
 
-Run the rough hyperparameter search with:
+Stage 2 replaces earlier polynomial/FPCA curve fits with progressive
+**Kumaraswamy mixture** neural networks (`GrowingKumaraswamyModel` in
+[`train_kuma_curiculum.py`](evolution_model/train_kuma_curiculum.py)) trained
+on the 128-point log-warped tracks in `NA_training_data_5D_logwarped.npz`.
+
+On normalized log-time `tau` in `[0, 1]`, each track is pinned from `1` at
+`tau = 0` to `0` at `tau = 1`:
+
+- **Envelope fraction (`target="x"`):** normalized in `log10(X)` between
+  `X_init` and `X_end`.
+- **Transit radius (`target="r"`, `r_scale="log"`):** normalized in `ln(R)`
+  between `R_init` and `R_end`.
+
+#### Kumaraswamy mixture and terminal snap head
+
+Each component is a survival-form Kumaraswamy function:
+
+```text
+K(tau; a, b) = (1 - tau^a)^b,   with a, b in [0.01, 150.0]
+```
+
+This basis is strictly monotonic on `[0, 1]`, automatically satisfies
+`K(0) = 1` and `K(1) = 0`, and represents early drops, S-curves, and sharp
+late runaway cliffs with only two positive shape parameters `(a, b)` per
+component.
+
+Multiple components are combined sequentially via stick-breaking convex
+weights (`alpha_m = sigmoid(...)` in `(0, 1)`):
+
+```text
+f_m(tau) = (1 - alpha_m) * f_{m-1}(tau) + alpha_m * K(tau; a_m, b_m)
+```
+
+For stripped radius tracks (`has_snap=True`), an additional `snap_head`
+predicts a floor offset `c = 0.99 * sigmoid(...)` so the curve can snap sharply
+to the bare-core radius near `tau = 1`:
+
+```text
+f_snap(tau) = c + (1 - c) * f(tau)   for tau in (0, 1),  with f(0)=1, f(1)=0.
+```
+
+#### Curriculum training
 
 ```bash
 cd evolution_model
-python HP_search.py --minutes 30 --workers 8
+python train_kuma_curiculum.py
 ```
 
-Useful options:
+The script trains all four `(branch, target)` models sequentially using a
+shared 3-layer MLP trunk (`trunk_dim=128`, `LayerNorm` + `SiLU`) and
+lightweight `StageHead` MLPs (`head_dim=32`), with `loss_space="rescaled"`,
+`BATCH_SIZE=2048`, `LR=3e-3`, `WEIGHT_DECAY=1e-5`, and `VAL_FRAC=TEST_FRAC=0.10`
+(`SEED=42`):
 
-- `--data PATH`: training CSV;
-- `--out-dir PATH`: search result directory;
-- `--minutes FLOAT`: wall-clock budget;
-- `--clf-frac FLOAT`: fraction assigned to classifier search;
-- `--workers INTEGER`: process-pool worker count.
+1. Train the base `K=1` model for `STAGE1_EPOCHS=40` epochs.
+2. For each new stage `K = 2 ... MAX_K` (`MAX_K=6`), append a component head
+   initialized with a staggered `(a, b)` seed and `ALPHA_INIT=0.05`.
+3. **Warmup:** freeze the trunk and earlier heads and train only the new head
+   for `WARMUP_EPOCHS=15` epochs.
+4. **Joint fine-tuning:** unfreeze all parameters and refine with
+   `ft_lr = LR * 0.35` (new head at `1.5 * ft_lr`) for `FINETUNE_EPOCHS=30`
+   epochs using cosine annealing.
+5. Keep the new stage only if validation loss decreases by at least
+   `MIN_IMPROVE=1e-6`; otherwise roll back to `K - 1` and stop.
+
+#### Input features (7D)
+
+Every Stage 2 model uses the 5 physical parameters plus the normalized stellar
+saturation time and one Stage 1 endpoint feature:
+
+| Feature | Branch | Definition |
+| --- | --- | --- |
+| `log10_P` | both | `log10(Period [days])` |
+| `M_star` | both | Stellar mass [solar masses] |
+| `M_core` | both | Core mass [Earth masses] |
+| `rho` | both | Core composition parameter |
+| `log10_X_int` | both | `log10(X_init)` |
+| `tau_sat` | both | `tau` corresponding to `t_sat = 100 / M_star` Myr (clipped to `[-1, 2]`) |
+| `log10_X_ratio` | retained | `log10(X_init / X_end)` |
+| `log10_t_strip` | stripped | `log10(t_strip [Myr])` |
+
+#### Trained checkpoints in `evolution_model/`
+
+The current checkpoints packed into `NA_unified_emulator.pt` (and their
+held-out test metrics stored in the checkpoint dicts) are:
+
+| Checkpoint | Branch / Target | Stages `K` | `has_snap` | `r_scale` | Rescaled MAE | Physical MAE | Physical p99 | Rel p99 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [`kuma_curr_retained_x.pt`](evolution_model/kuma_curr_retained_x.pt) | retained `X` | 6 | `False` | — | `0.00181` | `0.00050 dex` | `0.00525 dex` | — |
+| [`kuma_curr_stripped_x.pt`](evolution_model/kuma_curr_stripped_x.pt) | stripped `X` | 6 | `False` | — | `0.00454` | `0.01658 dex` | `0.16470 dex` | — |
+| [`kuma_curr_retained_r_log.pt`](evolution_model/kuma_curr_retained_r_log.pt) | retained `R` | 4 | `False` | `log` | `0.00327` | `0.01545 Re` | `0.15593 Re` | `1.54%` |
+| [`kuma_curr_stripped_r_log_snap.pt`](evolution_model/kuma_curr_stripped_r_log_snap.pt) | stripped `R` | 6 | `True` | `log` | `0.00344` | `0.04413 Re` | `0.77260 Re` | `6.53%` |
+
+#### Related Kumaraswamy tools
+
+- **Offline 3-component fitter ([`kuma_3_training.py`](evolution_model/kuma_3_training.py)):**
+  fits a K-component Kumaraswamy mixture (default `K=3`) directly to each
+  track in parallel using SciPy trust-region `least_squares` with an exact
+  analytic Jacobian, writing `*_kuma3_linearR_weights.npz`.
+- **Interactive viewer ([`visualisation.py`](evolution_model/visualisation.py)):**
+  loads all four `kuma_curr_*.pt` checkpoints and overlays both the neural
+  curve predictions and live 3-component Kumaraswamy fits against the numerical
+  RK45 evolution in original and rescaled coordinates.
+- **End-to-end evaluation ([`evaluate_two_stage_pipeline.py`](evolution_model/evaluate_two_stage_pipeline.py)):**
+  chains Stage 1 (`FIVE_two_stage_emulator.joblib`) and all four Stage 2
+  Kumaraswamy checkpoints to evaluate end-to-end accuracy, generate diagnostic
+  plots (`pipeline_diagnostics/`), and benchmark throughput.
+
+*(The earlier FPCA/Chebyshev retained-track prototype is archived under
+[`old_testing/FPCA_weights_training.py`](evolution_model/old_testing/FPCA_weights_training.py)
+and `old_testing/FPCA_retained_cheb_emulator.joblib`.)*
+
+## Bundled pure-PyTorch emulator (`unified_emulator.py`)
+
+[`unified_emulator.py`](evolution_model/unified_emulator.py) combines Stage 1
+and all four Stage 2 Kumaraswamy checkpoints into one self-contained PyTorch
+file, [`NA_unified_emulator.pt`](evolution_model/NA_unified_emulator.pt)
+(`~1.8 MB`, `format_version = 1`):
+
+- Stage 1 Keras weights from `FIVE_two_stage_emulator.joblib` are extracted and
+  stacked along the seed axis as plain float32 tensors; `StandardScaler` stats
+  are stored as float64 tensors.
+- At inference time, Keras's two parallel `(128 -> 1)` regressor heads are
+  fused into a single `(128 -> 2)` batched matrix multiplication.
+- All four Stage 2 `GrowingKumaraswamyModel` checkpoints (config, state dict,
+  normalization stats, feature names, and `r_scale`) are embedded verbatim.
+- Normal inference requires **zero TensorFlow and zero `joblib`** (both are
+  imported only during `--export` / `--verify`).
+
+### CLI commands
+
+```bash
+cd evolution_model
+
+# Quick 3-planet smoke test (automatically packs bundle if missing)
+python unified_emulator.py
+
+# Re-pack after retraining Stage 1 or any Stage 2 checkpoint
+python unified_emulator.py --export
+
+# Verify 1:1 parity (auto R_init vs NPZ, PyTorch vs TF joblib) + CPU speed benchmark
+python unified_emulator.py --verify
+```
+
+To inspect the top-level keys, metadata, Stage 1 tensor shapes, and Stage 2
+checkpoint dicts inside `NA_unified_emulator.pt`:
+
+```bash
+python evolution_model/test_combined.py
+```
+
+### Inference modes
+
+`PhotoevapEmulator(..., mode=...)` controls how many Stage 1 ensemble seeds are
+evaluated:
+
+| Mode | Stage 1 classifier | Stage 1 regressors | Notes |
+| --- | --- | --- | --- |
+| `"seed42"` | 1 seed | 1 seed | Fastest |
+| `"hybrid"` *(default)* | 3 seeds | 1 seed | Recommended balance of boundary accuracy and speed |
+| `"ensemble"` | 3 seeds | 3 seeds | Matches original `FIVE_two_stage_emulator.joblib` 1:1 |
+
+### Python API
+
+```python
+from evolution_model.unified_emulator import PhotoevapEmulator
+import numpy as np
+
+emu = PhotoevapEmulator(
+    device="cpu",   # "cpu", "cuda", "mps", or "auto"
+    mode="hybrid",  # "seed42", "hybrid", or "ensemble"
+)
+
+# 1. Stage 1 only — 5 Gyr endpoints (fastest; does NOT compute R_init)
+ep = emu.predict_endpoints(
+    period=22.76, m_star=0.99, m_core=10.58, rho=-0.52, x_int=0.0206,
+)
+# Keys: is_stripped, p_retained, x_end, r_end, t_strip, f_strip, core_radius
+
+# 2. MCMC workhorse — each planet evaluated at ONE observed age [Myr]
+#    (scalars, lists, or broadcast NumPy arrays are all accepted)
+out = emu.predict_at_age(
+    period=22.76, m_star=0.99, m_core=10.58, rho=-0.52, x_int=0.0206,
+    age=1200.0,           # Myr
+    r_init=None,          # auto-solved via Numba only for active/early planets
+    return_radius=True,   # set False to skip R_init and radius Stage 2 models
+)
+print(out["x_at_age"], out["r_at_age"])
+# Keys: x_at_age, r_at_age, endpoints
+
+# 3. Full evolution tracks (N, M) on a shared 1D time grid [Myr]
+t_grid = np.geomspace(emu.t_start, emu.t_stop, 128)
+trk = emu.predict_tracks(
+    period=[22.76, 7.28],
+    m_star=[0.99, 1.52],
+    m_core=[10.58, 5.82],
+    rho=[-0.52, 0.28],
+    x_int=[0.0206, 0.0011],
+    t_eval=t_grid,
+)
+# Keys: t_eval, x_tracks, r_tracks, r_init, endpoints
+
+# 4. Standalone automatic initial transit radius at t_start [R_earth]
+r0 = emu.compute_r_init(22.76, 0.99, 10.58, -0.52, 0.0206)
+```
+
+When `r_init=None` and `return_radius=True`, `PhotoevapEmulator` lazily
+compiles a sequential Numba batch kernel around `fast_evolver._solve_structure`
+to solve the exact static transit radius at `t_start` using
+`initial_kh_timescale` (defaults to `constants.py` / `100.0` Myr) and
+`use_Lcore` from the bundle metadata.
+
+### Benchmarks and archived hyperparameter search
 
 The convergence benchmark can be run with:
 
@@ -445,26 +674,18 @@ python five_d_MLRP_convergence.py
 It evaluates model accuracy as the training-set size increases and writes
 [`five_d_MLRP_convergence.png`](evolution_model/five_d_MLRP_convergence.png).
 
-### Retained-track curve emulator
-
-Train the Chebyshev/MLP curve model from
-[`training_data_5D_logwarped.npz`](evolution_model/training_data_5D_logwarped.npz):
+The archived rough hyperparameter search lives in
+[`old_testing/HP_search.py`](evolution_model/old_testing/HP_search.py):
 
 ```bash
 cd evolution_model
-python FPCA_weights_training.py
+python old_testing/HP_search.py --minutes 30 --workers 8
 ```
 
-This writes `FPCA_retained_cheb_emulator.joblib` alongside the script. Running
-[`visualisation.py`](evolution_model/visualisation.py) loads that bundle and
-overlays the reconstructed envelope-fraction track and its degree-5 Chebyshev
-fit floor in the original and rescaled plots. The emulator was trained on
-retained tracks, so its overlay is hidden when the current evolution is
-stripped; the Chebyshev floor only spans the simulated history available.
+### Loading the legacy Stage 1 `.joblib` bundle
 
-## Loading the emulator
-
-The model bundle is loaded with `joblib`:
+For scripts that still load Stage 1 directly (requires TensorFlow/Keras via
+[`tf_models.py`](evolution_model/tf_models.py)):
 
 ```python
 import joblib
@@ -478,10 +699,6 @@ reg_ensemble = bundle["reg_ensemble"]
 stripped_reg_scaler = bundle["stripped_reg_scaler"]
 stripped_reg_ensemble = bundle["stripped_reg_ensemble"]
 ```
-
-[`Owen_and_Wu.py`](evolution_model/Owen_and_Wu.py) contains complete feature
-construction and example prediction helpers. Reuse that implementation for
-consistent scaling and derived physical features.
 
 ## Aiolos mass-loss tables
 
@@ -518,12 +735,23 @@ Constants in [`constants.py`](evolution_model/constants.py) use SI units.
 
 ## Dependencies
 
-The code uses NumPy, SciPy, pandas, scikit-learn, Matplotlib, joblib, Numba,
-and Pebble. Aiolos-table and plotting utilities additionally use the Python
-standard library.
+The core physics and data scripts use NumPy, SciPy, pandas, scikit-learn,
+Matplotlib, joblib, Numba, and Pebble (listed in `requirements.txt`).
+Additional emulator components use:
 
-Create a virtual environment and install the dependencies from the repository
-root:
+- **PyTorch (`torch`)**: Stage 2 Kumaraswamy training
+  (`train_kuma_curiculum.py`), `unified_emulator.py` / `NA_unified_emulator.pt`
+  inference, `evaluate_two_stage_pipeline.py`, and `visualisation.py`;
+- **TensorFlow/Keras (`tensorflow`)**: Stage 1 training (`five_d_MLRP.py`,
+  `tf_models.py`), re-packing (`unified_emulator.py --export`), and loading the
+  legacy `.joblib` bundle.
+
+Note that `torch` and `tensorflow` are not yet pinned in
+[`requirements.txt`](requirements.txt) and should be installed separately in the
+virtual environment.
+
+Create a virtual environment and install the base dependencies from the
+repository root:
 
 ```bash
 python3 -m venv .venv
