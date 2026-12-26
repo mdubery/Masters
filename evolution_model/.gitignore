@@ -7,3 +7,10 @@ __pycache__/
 *.nbi
 *.png
 evolution_model/training_data_5D.csv
+*.pt
+*.joblib
+*.h5
+*.fits
+pipeline_diagnostics/
+__pycache__/
+.ipynb_checkpoints/
